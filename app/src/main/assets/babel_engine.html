@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>TraeTools Babel</title>
+<script src="babel.min.js"></script>
+<script>
+  function ttReady() {
+    try {
+      TraeToolsBabel.ready(typeof Babel !== 'undefined' ? ('babel ' + Babel.version) : 'babel missing');
+    } catch (e) {
+      try { TraeToolsBabel.ready('bridge error: ' + e); } catch (ignore) {}
+    }
+  }
+  window.__ttRun = function () {
+    try {
+      var len = TraeToolsBabel.inputLength();
+      var step = 131072;
+      var parts = [];
+      for (var i = 0; i < len; i += step) {
+        parts.push(TraeToolsBabel.inputChunk(i, Math.min(step, len - i)));
+      }
+      var code = parts.join('');
+      var out = Babel.transform(code, {
+        plugins: ['transform-class-static-block'],
+        sourceType: 'unambiguous',
+        compact: true,
+        comments: false,
+        sourceMaps: false
+      }).code;
+      var n = out.length;
+      for (var j = 0; j < n; j += step) {
+        TraeToolsBabel.outputChunk(out.slice(j, j + step));
+      }
+      TraeToolsBabel.done('');
+    } catch (e) {
+      var msg;
+      try { msg = String((e && e.stack) || e); } catch (x) { msg = 'unknown'; }
+      try { TraeToolsBabel.done(msg); } catch (ignore) {}
+    }
+  };
+  window.addEventListener('load', ttReady, false);
+</script>
+</head>
+<body>TraeTools Babel Engine</body>
+</html>

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.TraePlus" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorPrimaryDark">@color/primary_dark</item>
+        <item name="colorAccent">@color/primary</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">#111827</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:textColorPrimary">@color/text</item>
+    </style>
+
+    <style name="ChipButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingLeft">10dp</item>
+        <item name="android:paddingRight">10dp</item>
+        <item name="android:paddingTop">5dp</item>
+        <item name="android:paddingBottom">5dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/primary</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:gravity">center</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="ChipButton.Primary">
+        <item name="android:textColor">@color/surface</item>
+        <item name="android:background">@drawable/bg_chip_primary</item>
+    </style>
+
+    <style name="ChipButton.Danger">
+        <item name="android:textColor">@color/danger</item>
+        <item name="android:background">@drawable/bg_chip_danger</item>
+    </style>
+
+    <style name="MiniButton">
+        <item name="android:layout_width">58dp</item>
+        <item name="android:layout_height">25dp</item>
+        <item name="android:layout_marginTop">3dp</item>
+        <item name="android:paddingLeft">2dp</item>
+        <item name="android:paddingRight">2dp</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:textColor">@color/primary</item>
+        <item name="android:background">@drawable/bg_mini</item>
+        <item name="android:gravity">center</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:singleLine">true</item>
+    </style>
+
+    <style name="MiniButton.Primary">
+        <item name="android:textColor">@color/surface</item>
+        <item name="android:background">@drawable/bg_mini_primary</item>
+    </style>
+
+    <style name="MiniButton.Danger">
+        <item name="android:textColor">@color/danger</item>
+        <item name="android:background">@drawable/bg_mini_danger</item>
+    </style>
+
+</resources>

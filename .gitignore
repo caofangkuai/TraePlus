@@ -1,0 +1,22 @@
+# Gradle / build outputs
+.gradle/
+build/
+app/build/
+
+# Local machine config
+local.properties
+
+# Signing material (never commit)
+keystore/
+*.p12
+*.jks
+*.keystore
+
+# Packaged artifacts
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+.DS_Store

@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface"
+        android:elevation="2dp"
+        android:orientation="vertical"
+        android:paddingLeft="14dp"
+        android:paddingTop="12dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="10dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="TraePlus"
+                android:textColor="@color/text"
+                android:textSize="21sp"
+                android:textStyle="bold" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnAdd"
+                style="@style/ChipButton.Primary"
+                android:text="＋ 添加" />
+
+            <TextView
+                android:id="@+id/btnImport"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="导入" />
+
+            <TextView
+                android:id="@+id/btnExport"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="导出" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="7dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="共 0 个账号"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnRefresh"
+                style="@style/ChipButton"
+                android:text="刷新" />
+
+            <TextView
+                android:id="@+id/btnCheckin"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="签到" />
+
+            <TextView
+                android:id="@+id/btnSelectAll"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="全选" />
+
+            <TextView
+                android:id="@+id/btnSettings"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="设置" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/batchBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvSelected"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="已选 0 个"
+                android:textColor="@color/primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/btnBatchCheckin"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="签到" />
+
+            <TextView
+                android:id="@+id/btnBatchBind"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="绑定PC" />
+
+            <TextView
+                android:id="@+id/btnBatchDelete"
+                style="@style/ChipButton.Danger"
+                android:layout_marginStart="6dp"
+                android:text="删除" />
+
+            <TextView
+                android:id="@+id/btnBatchCancel"
+                style="@style/ChipButton"
+                android:layout_marginStart="6dp"
+                android:text="取消" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/recycler"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingLeft="12dp"
+            android:paddingTop="12dp"
+            android:paddingRight="12dp"
+            android:paddingBottom="24dp"
+            android:scrollbars="vertical" />
+
+        <TextView
+            android:id="@+id/emptyView"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:lineSpacingExtra="6dp"
+            android:text="暂无账号\n\n点击右上角「＋ 添加」\n粘贴 X-Cloudide-Session 或授权登录"
+            android:textColor="@color/muted"
+            android:textSize="14sp"
+            android:visibility="gone" />
+    </FrameLayout>
+
+</LinearLayout>
