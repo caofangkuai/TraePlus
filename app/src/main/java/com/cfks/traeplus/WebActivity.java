@@ -19,7 +19,9 @@ import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -50,6 +52,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,6 +88,8 @@ public class WebActivity extends AppCompatActivity {
     private String session;
     private SharedPreferences prefs;
     private ActivityResultLauncher<String> saveDocLauncher;
+    private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ValueCallback<Uri[]> pendingFileChooser;
     private byte[] pendingSaveBytes;
     private String pendingSaveHttpUrl;
     private String pendingSaveUa;
@@ -143,6 +148,30 @@ public class WebActivity extends AppCompatActivity {
                         pendingSaveBytes = null;
                         writeBytesTo(uri, b);
                     }
+                });
+
+        fileChooserLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    ValueCallback<Uri[]> cb = pendingFileChooser;
+                    pendingFileChooser = null;
+                    if (cb == null) {
+                        return;
+                    }
+                    Uri[] uris = null;
+                    Intent data = result.getData();
+                    if (result.getResultCode() == RESULT_OK && data != null) {
+                        if (data.getClipData() != null) {
+                            int count = data.getClipData().getItemCount();
+                            uris = new Uri[count];
+                            for (int i = 0; i < count; i++) {
+                                uris[i] = data.getClipData().getItemAt(i).getUri();
+                            }
+                        } else if (data.getData() != null) {
+                            uris = new Uri[]{data.getData()};
+                        }
+                    }
+                    cb.onReceiveValue(uris);
                 });
 
         findViewById(R.id.btnWebBack).setOnClickListener(v -> finish());
@@ -212,6 +241,59 @@ public class WebActivity extends AppCompatActivity {
             @Override
             public void onProgressChanged(WebView view, int newProgress) {
                 progressBar.setProgress(newProgress);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
+                                             FileChooserParams params) {
+                if (pendingFileChooser != null) {
+                    pendingFileChooser.onReceiveValue(null);
+                }
+                pendingFileChooser = filePathCallback;
+
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                if (params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+
+                List<String> types = new ArrayList<>();
+                String[] accept = params == null ? null : params.getAcceptTypes();
+                if (accept != null) {
+                    for (String raw : accept) {
+                        if (raw == null) {
+                            continue;
+                        }
+                        String a = raw.trim().toLowerCase(Locale.ROOT);
+                        if (a.isEmpty()) {
+                            continue;
+                        }
+                        if (a.startsWith(".")) {
+                            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(a.substring(1));
+                            if (mime != null && !types.contains(mime)) {
+                                types.add(mime);
+                            }
+                        } else if (a.contains("/") && !types.contains(a)) {
+                            types.add(a);
+                        }
+                    }
+                }
+                if (types.size() == 1) {
+                    intent.setType(types.get(0));
+                } else if (types.size() > 1) {
+                    intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+                }
+
+                try {
+                    fileChooserLauncher.launch(intent);
+                } catch (Exception e) {
+                    pendingFileChooser = null;
+                    filePathCallback.onReceiveValue(null);
+                    Utils.toast(WebActivity.this, "未找到可用的文件选择器");
+                    return false;
+                }
+                return true;
             }
 
             @Override
