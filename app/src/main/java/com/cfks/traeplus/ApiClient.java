@@ -13,8 +13,12 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.spec.ECGenParameterSpec;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -411,6 +415,37 @@ public final class ApiClient {
         return sha256Hex("traetools-solo-" + UUID.randomUUID());
     }
 
+    private static final Map<String, String> DEVICE_KEY_CACHE = new HashMap<>();
+
+    /**
+     * 生成桌面端同款 EC P-256 公钥（SPKI PEM），同一 deviceId 复用。
+     * ExchangeToken 的 DeviceInfo.DevicePublicKey 不能为空，否则服务端返回
+     * “Device proof required.”。
+     */
+    public static synchronized String devicePublicKeyPem(String deviceId) {
+        String cached = DEVICE_KEY_CACHE.get(deviceId);
+        if (cached != null && !cached.isEmpty()) {
+            return cached;
+        }
+        try {
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
+            kpg.initialize(new ECGenParameterSpec("secp256r1"), new SecureRandom());
+            KeyPair kp = kpg.generateKeyPair();
+            String b64 = Base64.encodeToString(kp.getPublic().getEncoded(),
+                    Base64.NO_WRAP);
+            StringBuilder sb = new StringBuilder("-----BEGIN PUBLIC KEY-----\n");
+            for (int i = 0; i < b64.length(); i += 64) {
+                sb.append(b64, i, Math.min(b64.length(), i + 64)).append('\n');
+            }
+            sb.append("-----END PUBLIC KEY-----\n");
+            String pem = sb.toString();
+            DEVICE_KEY_CACHE.put(deviceId, pem);
+            return pem;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     /** 构造桌面端 SOLO 的 authorization URL（Authorization Code + PKCE）。 */
     public static String buildSoloAuthUrl(String callback, String deviceId,
                                           String machineId, String verifier) {
@@ -456,7 +491,7 @@ public final class ApiClient {
             device.put("DeviceName", "Windows");
             device.put("DeviceModel", "");
             device.put("ClientVersion", SOLO_IDE_VERSION);
-            device.put("DevicePublicKey", "");
+            device.put("DevicePublicKey", devicePublicKeyPem(deviceId));
             device.put("DeviceBrand", "");
             device.put("DeviceCPU", "");
             device.put("OSInfo", "Windows");
@@ -469,13 +504,10 @@ public final class ApiClient {
             body.put("DeviceInfo", device);
             body.put("IDEVersion", SOLO_IDE_VERSION);
 
+            // 与桌面端 getHeaders("") 保持一致，避免服务端按 Web 客户端校验设备证明。
             Map<String, String> h = new LinkedHashMap<>();
             h.put("Content-Type", "application/json");
-            h.put("X-App-Id", APP_ID);
-            h.put("X-App-Version-Code", APP_VERSION_CODE);
-            h.put("X-User-Region", "cn");
-            h.put("Origin", WEB_BASE);
-            h.put("Referer", WEB_BASE + "/");
+            h.put("x-cloudide-token", "");
 
             HttpResp r = request("POST", API_BASE + "/trae/api/v3/oauth/ExchangeToken",
                     h, body.toString(), 60000);

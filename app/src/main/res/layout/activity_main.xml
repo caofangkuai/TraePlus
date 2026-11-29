@@ -171,7 +171,7 @@
             android:layout_gravity="center"
             android:gravity="center"
             android:lineSpacingExtra="6dp"
-            android:text="暂无账号\n\n点击右上角「＋ 添加」\n粘贴 X-Cloudide-Session 或授权登录"
+            android:text="暂无账号\n\n点击右上角「＋ 添加」\n粘贴 X-Cloudide-Session 或使用 SOLO 登录"
             android:textColor="@color/muted"
             android:textSize="14sp"
             android:visibility="gone" />

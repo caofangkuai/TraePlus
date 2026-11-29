@@ -12,14 +12,14 @@
 
 功能清单：
 
-- 账号添加：粘贴 `X-Cloudide-Session`、网页授权登录、SOLO 授权码登录（PKCE）
+- 账号添加：粘贴 `X-Cloudide-Session`、SOLO 登录（PKCE）
 - 账号管理：改名（仅本地）、删除、导入/导出 JSON
 - 批量：刷新、签到、绑定 PC、删除
 - 列表交互：点击账号项 = 直接使用；长按 = 多选
 - 内置 WebView 打开 trae.cn，注入账号会话
 - 下载：SAF 系统文件选择器，自定义文件名/路径
 - 上传：网页 `<input type="file">` 调起系统文件选择器（支持多选/accept）
-- 设置（主页入口）：调试模式（Eruda）、报错红条、查看诊断、SOLO 登录
+- 设置（主页入口）：调试模式（Eruda）、报错红条、查看诊断
 - 会话保护：cookie 补种、`GetUserToken` 401 自动重试、拦截网页端 `Logout`
 - 旧内核兼容：polyfill + 按需 Babel 转译（兼容 Chrome 91 级 WebView）
 
@@ -71,7 +71,7 @@ android.defaults.buildfeatures.buildconfig=false
 | `ApiClient.java` | 所有 HTTP API：取 token、资料、积分、签到、SOLO PKCE/ExchangeToken |
 | `PcBinder.java` | 「绑定 PC」流程（Frontier WebSocket 注册/写回） |
 | `FrontierSocket.java` | Frontier WebSocket 客户端（握手、帧读写） |
-| `AuthLoginActivity.java` | 网页授权登录 + SOLO 授权码登录，轮询 Cookie 取 Session 返回 |
+| `AuthLoginActivity.java` | SOLO 登录（PKCE），回调取授权码/会话返回 |
 | `WebActivity.java` | 核心：WebView 配置、cookie 注入、hook 注入、下载、上传、兼容处理 |
 | `WebBridge.java` | 注入到页面的 `TraeToolsBridge`：日志、会话过期、token 401/200 回调 |
 | `PageCompat.java` | 拦截 JS 资源、缓存、判断是否需要 Babel 转译、首页探测 |
@@ -91,8 +91,11 @@ android.defaults.buildfeatures.buildconfig=false
 ### 4.1 添加账号
 
 1. 粘贴 Session：`Utils.extractSession` 清洗，`AccountStore.add` 保存并分配唯一 `deviceId`。
-2. 网页授权：`AuthLoginActivity` 打开 `ApiClient.buildAuthUrl(CALLBACK)`，轮询 Cookie 取 `X-Cloudide-Session`。
-3. SOLO 授权码：生成 PKCE verifier/challenge，打开 `https://www.trae.cn/authorization?...auth_from=solo...`；回调命中后取 `code`，POST `https://api.trae.cn/trae/api/v3/oauth/ExchangeToken` 换 Cloud-IDE-JWT。能同时拿到 `X-Cloudide-Session` 就直接添加账号，否则弹窗展示/复制 JWT。
+2. SOLO 登录：生成 PKCE verifier/challenge，打开 `https://www.trae.cn/authorization?...auth_from=solo...`；回调命中后从 `authCodeInfo`（JSON，取 `AuthCode` 字段）或旧版 `code` 参数取授权码，POST `https://api.trae.cn/trae/api/v3/oauth/ExchangeToken` 换 Cloud-IDE-JWT。能同时拿到 `X-Cloudide-Session` 就直接添加账号，否则弹窗展示/复制 JWT。
+
+   注意：带 PKCE 参数时，新版网页不再回调 `?code=`，而是回调 `?authCodeInfo=<JSON>`（与桌面端 `convertCredentialToUserInfo` 一致）。若回调里既没有授权码、也解析不到会话，才提示失败；只要网页登录已补种会话，就按登录成功继续添加账号。
+
+   ExchangeToken 的 `DeviceInfo.DevicePublicKey` 必须为非空 EC P-256 SPKI PEM，请求头只需 `Content-Type: application/json` 与 `x-cloudide-token: ""`（对齐桌面端 `getHeaders("")`）；否则服务端返回 `Device proof required.`。会话已可用但 Token 换取失败时，弹出可复制的错误弹窗，由用户选择「重试」或「直接添加账号」。
 
 ### 4.2 打开账号
 

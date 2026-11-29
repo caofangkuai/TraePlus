@@ -8,9 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
-import android.widget.CheckBox;
 import android.widget.EditText;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -18,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -51,7 +50,6 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
 
     private AlertDialog addDialog;
     private EditText addSessionInput;
-    private EditText addAuthUrlInput;
     private TextView addStatus;
 
     private boolean busy;
@@ -276,7 +274,6 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
         }
         View view = LayoutInflater.from(this).inflate(R.layout.dialog_add, null);
         final EditText sessionInput = view.findViewById(R.id.inputSession);
-        final EditText authUrlInput = view.findViewById(R.id.inputAuthUrl);
         final TextView status = view.findViewById(R.id.addStatus);
 
         AlertDialog dialog = new AlertDialog.Builder(this).setView(view).create();
@@ -284,14 +281,12 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
             if (addDialog == d) {
                 addDialog = null;
                 addSessionInput = null;
-                addAuthUrlInput = null;
                 addStatus = null;
             }
         });
         dialog.show();
         addDialog = dialog;
         addSessionInput = sessionInput;
-        addAuthUrlInput = authUrlInput;
         addStatus = status;
 
         view.findViewById(R.id.btnCancel).setOnClickListener(v -> dialog.dismiss());
@@ -319,13 +314,8 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
         });
 
         view.findViewById(R.id.btnAuthLogin).setOnClickListener(v -> {
-            String url = authUrlInput.getText().toString().trim();
-            if (url.isEmpty()) {
-                url = ApiClient.buildAuthUrl(ApiClient.CALLBACK_URL);
-            }
             Intent intent = new Intent(this, AuthLoginActivity.class);
-            intent.putExtra(AuthLoginActivity.EXTRA_AUTH_URL, url);
-            authUrlInput.setText(url);
+            intent.putExtra(AuthLoginActivity.EXTRA_MODE_SOLO, true);
             authLauncher.launch(intent);
         });
     }
@@ -333,56 +323,46 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
     /* ------------------------------------------------------------ 设置 */
 
     private void showSettings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int p = (int) (16 * getResources().getDisplayMetrics().density);
-        box.setPadding(p, p / 2, p, p / 2);
-
+        View view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null);
         final SharedPreferences prefs = getSharedPreferences("web_prefs", MODE_PRIVATE);
 
-        CheckBox cbDebug = new CheckBox(this);
-        cbDebug.setText("调试模式（Eruda 控制台与详细日志）");
-        cbDebug.setChecked(prefs.getBoolean("debug_mode", false));
-        box.addView(cbDebug);
+        SwitchCompat swDebug = view.findViewById(R.id.swDebug);
+        SwitchCompat swErrorBar = view.findViewById(R.id.swErrorBar);
+        View rowDebug = view.findViewById(R.id.rowDebug);
+        View rowErrorBar = view.findViewById(R.id.rowErrorBar);
 
-        CheckBox cbBar = new CheckBox(this);
-        cbBar.setText("显示页面报错红条");
-        cbBar.setChecked(prefs.getBoolean("error_bar", false));
-        box.addView(cbBar);
+        swDebug.setChecked(prefs.getBoolean("debug_mode", false));
+        swErrorBar.setChecked(prefs.getBoolean("error_bar", false));
 
-        TextView diag = new TextView(this);
-        diag.setText("查看诊断");
-        diag.setPadding(0, p, 0, p);
-        diag.setTextColor(ContextCompat.getColor(this, R.color.primary));
-        box.addView(diag);
+        final AlertDialog dialog = new AlertDialog.Builder(this).setView(view).create();
 
-        TextView solo = new TextView(this);
-        solo.setText("SOLO 授权码登录");
-        solo.setPadding(0, 0, 0, p / 2);
-        solo.setTextColor(ContextCompat.getColor(this, R.color.primary));
-        box.addView(solo);
+        rowDebug.setOnClickListener(v -> swDebug.setChecked(!swDebug.isChecked()));
+        rowErrorBar.setOnClickListener(v -> swErrorBar.setChecked(!swErrorBar.isChecked()));
 
-        final AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("设置").setView(box).setNegativeButton("关闭", null).create();
-
-        cbDebug.setOnCheckedChangeListener((v, checked) -> {
+        swDebug.setOnCheckedChangeListener((v, checked) -> {
             prefs.edit().putBoolean("debug_mode", checked).apply();
             Utils.toast(this, checked ? "已开启调试模式，重新打开账号后生效" : "已关闭调试模式");
         });
-        cbBar.setOnCheckedChangeListener((v, checked) -> {
+        swErrorBar.setOnCheckedChangeListener((v, checked) -> {
             prefs.edit().putBoolean("error_bar", checked).apply();
             Utils.toast(this, checked ? "已开启报错红条，重新打开账号后生效" : "已关闭报错红条");
         });
-        diag.setOnClickListener(v -> {
+
+        view.findViewById(R.id.rowDiagnostics).setOnClickListener(v -> {
             dialog.dismiss();
             showDiagnostics();
         });
-        solo.setOnClickListener(v -> {
-            dialog.dismiss();
-            Intent intent = new Intent(this, AuthLoginActivity.class);
-            intent.putExtra(AuthLoginActivity.EXTRA_MODE_SOLO, true);
-            authLauncher.launch(intent);
-        });
+        view.findViewById(R.id.btnCloseSettings).setOnClickListener(v -> dialog.dismiss());
+
+        TextView tvVersion = view.findViewById(R.id.tvVersion);
+        try {
+            String version = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0).versionName;
+            tvVersion.setText("TraePlus v" + version);
+        } catch (Exception e) {
+            tvVersion.setText("TraePlus");
+        }
+
         dialog.show();
     }
 
