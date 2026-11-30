@@ -46,6 +46,7 @@ public class AuthLoginActivity extends AppCompatActivity {
     public static final String EXTRA_SESSION = "session";
     public static final String EXTRA_REFRESH_TOKEN = "refresh_token";
     public static final String EXTRA_TOKEN = "token";
+    public static final String EXTRA_DEVICE_ID = "device_id";
     public static final String EXTRA_MODE_SOLO = "mode_solo";
 
     private static final String CALLBACK = ApiClient.CALLBACK_URL;
@@ -523,6 +524,10 @@ public class AuthLoginActivity extends AppCompatActivity {
             }
             if (soloToken != null && !soloToken.isEmpty()) {
                 data.putExtra(EXTRA_TOKEN, soloToken);
+            }
+            if (soloDeviceId != null && !soloDeviceId.isEmpty()) {
+                // 登录时绑定的设备号，后续领取赠送权益/签到要沿用同一个。
+                data.putExtra(EXTRA_DEVICE_ID, soloDeviceId);
             }
             setResult(RESULT_OK, data);
             finish();

@@ -40,7 +40,9 @@ import java.util.zip.InflaterInputStream;
 final class PageCompat {
 
     private static final String TAG = "TraeToolsCompat";
-    private static final long MAX_AGE_MS = 12L * 3600 * 1000;
+    static final String PREFS = "web_prefs";
+    static final String KEY_CACHE_TTL_HOURS = "babel_cache_hours";
+    static final int DEFAULT_TTL_HOURS = 48;
     private static final long SMALL_SCRIPT = 128L * 1024;
     private static final Pattern SCRIPT_SRC = Pattern.compile(
             "<script[^>]+src\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
@@ -116,7 +118,7 @@ final class PageCompat {
     static Status status(Context c, String url) {
         try {
             File time = timeFile(c, url);
-            if (!time.exists() || System.currentTimeMillis() - time.lastModified() > MAX_AGE_MS) {
+            if (!time.exists() || System.currentTimeMillis() - time.lastModified() > cacheTtlMs(c)) {
                 return Status.UNKNOWN;
             }
             if (dataFile(c, url).exists()) {
@@ -393,6 +395,32 @@ final class PageCompat {
 
     /* ------------------------------------------------------- cache */
 
+    /** Babel 缓存有效期（小时），设置里可调，默认 48 小时。 */
+    static int cacheTtlHours(Context c) {
+        int hours = DEFAULT_TTL_HOURS;
+        try {
+            hours = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getInt(KEY_CACHE_TTL_HOURS, DEFAULT_TTL_HOURS);
+        } catch (Throwable ignored) {
+        }
+        if (hours <= 0) {
+            hours = DEFAULT_TTL_HOURS;
+        }
+        return hours;
+    }
+
+    static long cacheTtlMs(Context c) {
+        return cacheTtlHours(c) * 3600_000L;
+    }
+
+    /** 展示用：24 小时以上按天显示。 */
+    static String formatTtl(int hours) {
+        if (hours >= 24 && hours % 24 == 0) {
+            return (hours / 24) + " 天";
+        }
+        return hours + " 小时";
+    }
+
     private static File dir(Context c) {
         File d = new File(c.getCacheDir(), "compat");
         if (!d.exists()) {
@@ -496,8 +524,10 @@ final class PageCompat {
             if (files == null) {
                 return;
             }
+            // 过期后多留 6 小时缓冲，再统一清理
+            long expire = cacheTtlMs(c) + 6L * 3600 * 1000;
             for (File f : files) {
-                if (now - f.lastModified() > 3L * 24 * 3600 * 1000) {
+                if (now - f.lastModified() > expire) {
                     //noinspection ResultOfMethodCallIgnored
                     f.delete();
                 }

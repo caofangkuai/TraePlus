@@ -31,6 +31,8 @@ import java.util.UUID;
  */
 public final class ApiClient {
 
+    private static final String TAG = "TraePlusApi";
+
     public static final String API_BASE = "https://api.trae.cn";
     public static final String WEB_BASE = "https://www.trae.cn";
     public static final String HUB_BASE = "https://trae-api-cn.mchost.guru";
@@ -70,6 +72,20 @@ public final class ApiClient {
         public double used;
         public double remaining = -1;
         public int packs;
+        public boolean unlimited;
+    }
+
+    /** SOLO 登录赠送权益（桌面端 activity 101，登录后自动发放）。 */
+    public static class WorkBenefit {
+        public boolean grantable;
+        public boolean granted;
+        public boolean eligible;
+        public boolean justGranted;
+        public double credits;
+        public String prizeText = "";
+        public String error = "";
+        /** 实际发放成功的链路，便于诊断。 */
+        public String source = "";
     }
 
     public static class CheckinResult {
@@ -177,11 +193,57 @@ public final class ApiClient {
     }
 
     private static String snippet(String s) {
+        return snippet(s, 200);
+    }
+
+    private static String snippet(String s, int max) {
         if (s == null) {
             return "";
         }
         String t = s.replace('\n', ' ').trim();
-        return t.length() > 200 ? t.substring(0, 200) : t;
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    /** 日志里只保留 token 尾段，避免泄露完整凭证。 */
+    private static String mask(String token) {
+        if (token == null || token.isEmpty()) {
+            return "(空)";
+        }
+        String t = token.length() <= 8 ? token : token.substring(token.length() - 8);
+        return "…" + t;
+    }
+
+    /** 描述 token 的关键字段，便于判断账号范围（marscode / ide）。 */
+    private static String describeToken(String token) {
+        JSONObject p = jwtPayload(token);
+        if (p == null) {
+            return "无法解析";
+        }
+        StringBuilder sb = new StringBuilder();
+        Object sub = p.opt("sub");
+        if (sub != null) {
+            sb.append("sub=").append(sub).append(' ');
+        }
+        JSONObject data = p.optJSONObject("data");
+        if (data != null) {
+            Object id = data.opt("id");
+            if (id != null) {
+                sb.append("id=").append(id).append(' ');
+            }
+            Object scope = data.opt("scope");
+            if (scope != null) {
+                sb.append("scope=").append(scope).append(' ');
+            }
+            Object type = data.opt("account_type");
+            if (type != null) {
+                sb.append("account_type=").append(type).append(' ');
+            }
+            Object ua = data.opt("user_agent");
+            if (ua != null) {
+                sb.append("ua=").append(snippet(String.valueOf(ua), 60)).append(' ');
+            }
+        }
+        return sb.length() == 0 ? "字段为空" : sb.toString().trim();
     }
 
     /* ------------------------------------------------------- 凭证 / JWT */
@@ -305,16 +367,58 @@ public final class ApiClient {
     }
 
     public static Credits getCredits(String token, String deviceId) throws ApiException {
+        // 桌面端 SOLO 用 /trae/api/v2/pay/ide_user_ent_usage（含 total_balance），失败再回落旧接口。
+        try {
+            HttpResp r = request("POST", API_BASE + "/trae/api/v2/pay/ide_user_ent_usage",
+                    liteHeaders(token, deviceId),
+                    "{\"require_usage\":true,\"req_source\":" + SOLO_REQ_SOURCE + "}", 30000);
+            if (r.code < 400) {
+                JSONObject o = json(r, "获取积分");
+                Diag.log(TAG, "[额度] ide_user_ent_usage HTTP " + r.code + " " + snippet(r.body, 1200));
+                JSONObject data = o.optJSONObject("Result");
+                if (data == null) {
+                    data = o;
+                }
+                Credits c = parseCredits(data);
+                if (c != null && (c.packs > 0 || c.remaining >= 0)) {
+                    return c;
+                }
+            } else {
+                Diag.log(TAG, "[额度] ide_user_ent_usage HTTP " + r.code + " " + snippet(r.body, 600));
+            }
+        } catch (Exception ignored) {
+        }
         HttpResp r = request("POST", API_BASE + "/trae/api/v2/pay/user_current_entitlement_list",
-                bizHeaders(token, deviceId), "{}", 30000);
+                liteHeaders(token, deviceId), "{}", 30000);
         if (r.code >= 400) {
             throw new ApiException(r.code, "获取积分失败：HTTP " + r.code + " " + snippet(r.body));
         }
         JSONObject o = json(r, "获取积分");
-        Credits c = new Credits();
-        JSONArray packs = o.optJSONArray("user_entitlement_pack_list");
-        if (packs == null) {
+        JSONObject data = o.optJSONObject("Result");
+        if (data == null) {
+            data = o;
+        }
+        Credits c = parseCredits(data);
+        if (c == null || c.packs == 0) {
             throw new ApiException(r.code, "积分响应缺少 user_entitlement_pack_list");
+        }
+        return c;
+    }
+
+    /** 解析额度包列表（兼容 user_entitlement_pack_list 与 entitlement_pack_list）。 */
+    private static Credits parseCredits(JSONObject data) {
+        if (data == null) {
+            return null;
+        }
+        JSONArray packs = data.optJSONArray("user_entitlement_pack_list");
+        if (packs == null) {
+            packs = data.optJSONArray("entitlement_pack_list");
+        }
+        Credits c = new Credits();
+        if (packs == null) {
+            double total = data.optDouble("total_balance", -1);
+            c.remaining = total;
+            return c;
         }
         c.packs = packs.length();
         for (int i = 0; i < packs.length(); i++) {
@@ -325,10 +429,17 @@ public final class ApiClient {
             JSONObject base = p.optJSONObject("entitlement_base_info");
             JSONObject quota = base == null ? null : base.optJSONObject("quota");
             JSONObject usage = p.optJSONObject("usage");
-            c.limit += toDouble(quota, "credits_limit");
+            double limit = toDouble(quota, "credits_limit");
+            if (limit == -1) {
+                c.unlimited = true;
+            }
+            c.limit += limit;
             c.used += toDouble(usage, "credits_amount");
         }
-        if (c.packs == 0) {
+        double total = data.optDouble("total_balance", -1);
+        if (total >= 0) {
+            c.remaining = total;
+        } else if (c.packs == 0) {
             c.remaining = -1;
         } else {
             c.remaining = Math.max(0, c.limit - c.used);
@@ -340,7 +451,8 @@ public final class ApiClient {
         String dev = deviceId;
         for (int attempt = 1; attempt <= 5; attempt++) {
             HttpResp r = request("POST", API_BASE + "/trae/api/v2/ug/checkin_credits/claim",
-                    bizHeaders(token, dev), "{}", 30000);
+                    liteHeaders(token, dev),
+                    "{\"req_source\":" + SOLO_REQ_SOURCE + "}", 30000);
             JSONObject o;
             try {
                 o = new JSONObject(r.body);
@@ -373,13 +485,444 @@ public final class ApiClient {
         throw new ApiException(0, "签到失败：命中风控且重试次数已用尽");
     }
 
+    /* --------------------------------------- SOLO 赠送权益（登录自动发放） */
+
+    /** 对齐桌面端 _buildRequestConfig + _applyUgDeviceHeaders（SOLO/Lite）。 */
+    private static Map<String, String> liteHeaders(String token, String deviceId) {
+        Map<String, String> h = bizHeaders(token, deviceId);
+        h.put("x-device-type", "Windows");
+        h.put("x-os-version", "10.0.22631");
+        h.put("x-app-version", SOLO_IDE_VERSION);
+        return h;
+    }
+
+    /**
+     * 桌面端 pay_status 只带 Content-Type + Authorization（_buildRawHeaders + mixAuthorization），
+     * 不带 x-device-* 头，与业务请求区分开。
+     */
+    private static Map<String, String> desktopPayHeaders(String token) {
+        Map<String, String> h = new LinkedHashMap<>();
+        h.put("Content-Type", "application/json");
+        if (token != null && !token.isEmpty()) {
+            h.put("Authorization", "Cloud-IDE-JWT " + token);
+        }
+        return h;
+    }
+
+    /** POST /trae/api/v2/pay/ide_user_pay_status：桌面端据此判断赠送活动是否可领。 */
+    private static JSONObject payStatus(String token, String deviceId) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("trae_client", SOLO_TRAE_CLIENT);
+        body.put("device_id", deviceId == null ? "" : deviceId);
+        // 桌面端 pay_status 只带 Content-Type + Authorization，不带 x-device-* 头。
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/pay/ide_user_pay_status",
+                desktopPayHeaders(token), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] pay_status 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] pay_status 响应 " + snippet(r.body, 2000));
+        JSONObject o = json(r, "查询赠送权益状态");
+        if (r.code >= 400) {
+            throw new ApiException(r.code, "查询赠送权益状态失败：" + snippet(r.body));
+        }
+        int code = o.optInt("code", -1);
+        if (code != -1 && code != 0) {
+            Diag.log(TAG, "[赠送] pay_status 业务失败 code=" + code + " " + o.optString("message", ""));
+        }
+        // 桌面端直接读顶层 commercial_activities（transformRawResponseData），优先用顶层，
+        // 只有顶层没有时才下钻 Result。
+        if (o.has("commercial_activities")) {
+            return o;
+        }
+        JSONObject result = o.optJSONObject("Result");
+        if (result != null && result.has("commercial_activities")) {
+            return result;
+        }
+        return o;
+    }
+
+    /** POST /trae/api/v2/pay/grant_work_benefit：领取 SOLO 登录赠送额度（桌面端自动调用）。 */
+    private static JSONObject grantWorkBenefit(String token, String deviceId) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("trae_client", SOLO_TRAE_CLIENT);
+        body.put("device_id", deviceId == null ? "" : deviceId);
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/pay/grant_work_benefit",
+                liteHeaders(token, deviceId), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] grant_work_benefit 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] grant_work_benefit 响应 " + snippet(r.body, 2000));
+        JSONObject o = json(r, "领取赠送权益");
+        if (r.code >= 400) {
+            throw new ApiException(r.code, "领取赠送权益失败：" + snippet(r.body));
+        }
+        // 桌面端判定的是顶层 code === 0
+        if (o.has("code")) {
+            return o;
+        }
+        JSONObject result = o.optJSONObject("Result");
+        return result != null ? result : o;
+    }
+
+    /**
+     * POST /trae/api/v2/ug/activity/info：桌面端 _requestCommercialActivity("activity_info")，
+     * 返回服务端当前下发的商业活动清单（含 work_extra.grantable/granted）。
+     */
+    private static JSONArray activityInfo(String token, String deviceId) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("version_code", SOLO_IDE_VERSION);
+        body.put("req_source", SOLO_REQ_SOURCE);
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/ug/activity/info",
+                liteHeaders(token, deviceId), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] activity/info 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] activity/info 响应 " + snippet(r.body, 2000));
+        JSONObject o = json(r, "查询商业活动");
+        if (r.code >= 400) {
+            throw new ApiException(r.code, "查询商业活动失败：" + snippet(r.body));
+        }
+        JSONObject data = o.optJSONObject("data");
+        if (data != null && data.has("commercial_activities")) {
+            return data.optJSONArray("commercial_activities");
+        }
+        if (data != null && data.has("activities")) {
+            return data.optJSONArray("activities");
+        }
+        JSONArray arr = o.optJSONArray("commercial_activities");
+        if (arr != null) {
+            return arr;
+        }
+        arr = o.optJSONArray("activities");
+        if (arr != null) {
+            return arr;
+        }
+        Object d = o.opt("data");
+        if (d instanceof JSONArray) {
+            return (JSONArray) d;
+        }
+        return null;
+    }
+
+    /**
+     * POST /trae/api/v2/ug/activity/action：桌面端 handleCommercialActivity → _requestCommercialActivity
+     * ("activity_handle")，SOLO 走 req_source=2。用于领取服务端标记 grantable 的活动。
+     */
+    private static JSONObject activityAction(String token, String deviceId, String activityId)
+            throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("activity_id", activityId);
+        body.put("req_source", SOLO_REQ_SOURCE);
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/ug/activity/action",
+                liteHeaders(token, deviceId), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] activity/action 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] activity/action 响应 " + snippet(r.body, 2000));
+        JSONObject o = json(r, "领取活动奖励");
+        if (r.code >= 400) {
+            throw new ApiException(r.code, "领取活动奖励失败：" + snippet(r.body));
+        }
+        return o;
+    }
+
+    /** POST /trae/api/v2/ug/work_fission/grant：桌面端 _tryGrantWorkFissionCredits（103 号活动）。 */
+    private static JSONObject workFissionGrant(String token, String deviceId, String activityId)
+            throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("activity_id", activityId);
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/ug/work_fission/grant",
+                liteHeaders(token, deviceId), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] work_fission/grant 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] work_fission/grant 响应 " + snippet(r.body, 2000));
+        JSONObject o = json(r, "领取裂变奖励");
+        if (r.code >= 400) {
+            throw new ApiException(r.code, "领取裂变奖励失败：" + snippet(r.body));
+        }
+        return o;
+    }
+
+    /** 业务接口成功判定：桌面端口径为顶层 code === 0。 */
+    private static boolean isSuccess(JSONObject res) {
+        if (res == null) {
+            return false;
+        }
+        if (res.has("code")) {
+            return res.optInt("code", -1) == 0;
+        }
+        return res.optBoolean("success", false);
+    }
+
+    /**
+     * 活动是否在有效期内（桌面端 _transformCommercialActivityInfo 口径）：
+     * 读 start_time_ms / end_time_ms 与 Enabled，缺失时间视为有效。
+     * now 取服务端时间（server_time_ms），避免本机时钟偏差。
+     */
+    private static boolean isActivityActive(JSONObject a, long now) {
+        if (a == null) {
+            return false;
+        }
+        if (!a.optBoolean("Enabled", a.optBoolean("enabled", true))) {
+            return false;
+        }
+        long start = a.optLong("start_time_ms", 0);
+        long end = a.optLong("end_time_ms", 0);
+        if (start > 0 && now < start) {
+            return false;
+        }
+        if (end > 0 && now > end) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * POST /trae/api/v2/pay/switch_cn_billing_version：桌面端在 is_credits_billing !== true
+     * （旧计费版本）时调用，body {trae_client, device_id, req_source, client_version}。
+     */
+    private static void switchCnBillingVersion(String token, String deviceId) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("trae_client", SOLO_TRAE_CLIENT);
+        body.put("device_id", deviceId == null ? "" : deviceId);
+        body.put("req_source", SOLO_REQ_SOURCE);
+        body.put("client_version", SOLO_IDE_VERSION);
+        HttpResp r = request("POST", API_BASE + "/trae/api/v2/pay/switch_cn_billing_version",
+                liteHeaders(token, deviceId), body.toString(), 30000);
+        Diag.log(TAG, "[赠送] switch_cn_billing_version 请求 " + body + " → HTTP " + r.code);
+        Diag.log(TAG, "[赠送] switch_cn_billing_version 响应 " + snippet(r.body, 800));
+    }
+
+    /**
+     * 与桌面端 SOLO 领取链路对齐：
+     * 1) pay_status → 101 号活动 grant_work_benefit（_tryGrantWorkBenefit）；
+     * 2) activity/info → 服务端标记 grantable 且未 granted 的活动走 activity/action；
+     * 3) 103 号裂变活动走 work_fission/grant（_tryGrantWorkFissionCredits）。
+     * soloToken 非空时优先使用 SOLO OAuth Token（桌面端 SOLO 的业务请求用的就是它）。
+     */
+    public static WorkBenefit ensureWorkBenefit(String token, String deviceId) {
+        return ensureWorkBenefit(token, deviceId, null);
+    }
+
+    public static WorkBenefit ensureWorkBenefit(String token, String deviceId, String soloToken) {
+        WorkBenefit out = new WorkBenefit();
+        Diag.log(TAG, "[赠送] 开始检查 device=" + deviceId
+                + " token=" + mask(token)
+                + " | " + describeToken(token));
+        String useToken = token;
+        boolean useSolo = soloToken != null && !soloToken.isEmpty();
+        if (useSolo) {
+            useToken = soloToken;
+            Diag.log(TAG, "[赠送] 使用 SOLO Token " + mask(soloToken) + " | " + describeToken(soloToken));
+        } else {
+            Diag.log(TAG, "[赠送] 该账号没有 SOLO Token（仅网页会话 Token），"
+                    + "服务端可能不下发 SOLO 赠送活动；请用「SOLO 登录」重新添加该账号");
+        }
+        try {
+            JSONObject data;
+            try {
+                data = payStatus(useToken, deviceId);
+            } catch (ApiException e) {
+                // SOLO Token 过期时回落到网页会话 Token。
+                if (useSolo && e.status == 401) {
+                    Diag.log(TAG, "[赠送] SOLO Token 已失效（401），回落到会话 Token");
+                    useSolo = false;
+                    useToken = token;
+                    data = payStatus(useToken, deviceId);
+                } else {
+                    throw e;
+                }
+            }
+            JSONArray acts = data.optJSONArray("commercial_activities");
+            if (acts == null) {
+                out.error = "权益状态缺少 commercial_activities";
+                Diag.log(TAG, "[赠送] " + out.error + "，原始数据 " + snippet(data.toString(), 1200));
+                return out;
+            }
+            long serverNow = data.optLong("server_time_ms", 0);
+            if (serverNow <= 0) {
+                serverNow = System.currentTimeMillis();
+            }
+            boolean fissionEnabled = data.optBoolean("enable_fission", false);
+            Diag.log(TAG, "[赠送] commercial_activities 共 " + acts.length() + " 项"
+                    + " server_time=" + serverNow + " enable_fission=" + fissionEnabled);
+            // 桌面端在旧计费版本（is_credits_billing !== true）时切到新版计费，再重查一次。
+            if (!data.optBoolean("is_credits_billing", true)) {
+                Diag.log(TAG, "[赠送] 服务端为旧计费版本，调用 switch_cn_billing_version");
+                try {
+                    switchCnBillingVersion(useToken, deviceId);
+                    data = payStatus(useToken, deviceId);
+                    acts = data.optJSONArray("commercial_activities");
+                    if (acts == null) {
+                        Diag.log(TAG, "[赠送] 切换计费版本后缺少 commercial_activities");
+                    }
+                } catch (Exception e) {
+                    Diag.log(TAG, "[赠送] switch_cn_billing_version 失败：" + e.getMessage());
+                }
+            }
+            String fissionActivityId = "";
+            for (int i = 0; i < acts.length(); i++) {
+                JSONObject a = acts.optJSONObject(i);
+                if (a == null) {
+                    continue;
+                }
+                int type = a.optInt("activity_type", -1);
+                JSONObject extra = a.optJSONObject("work_extra");
+                Diag.log(TAG, "[赠送] 活动[" + i + "] type=" + type
+                        + " id=" + a.optString("activity_id", "")
+                        + " enabled=" + a.optBoolean("Enabled", a.optBoolean("enable", false))
+                        + " work_extra=" + (extra == null ? "null" : extra.toString()));
+                if (extra == null) {
+                    continue;
+                }
+                boolean grantable = extra.optBoolean("grantable", false);
+                boolean granted = extra.optBoolean("granted", false);
+                if (type == WORK_FISSION_ACTIVITY && grantable && !granted) {
+                    fissionActivityId = a.optString("activity_id", "");
+                }
+                if (type != WORK_BENEFIT_ACTIVITY) {
+                    continue;
+                }
+                out.grantable = grantable;
+                out.granted = granted;
+                out.eligible = extra.optBoolean("eligible", false);
+                out.prizeText = extra.optString("prize_text", "");
+                out.credits = extra.optDouble("general_credits", 0);
+                Diag.log(TAG, "[赠送] 101 活动 grantable=" + out.grantable
+                        + " granted=" + out.granted + " eligible=" + out.eligible
+                        + " general_credits=" + out.credits
+                        + " prize_text=" + out.prizeText);
+                if (out.grantable && !out.granted) {
+                    Diag.log(TAG, "[赠送] 满足领取条件，调用 grant_work_benefit");
+                    JSONObject res = grantWorkBenefit(useToken, deviceId);
+                    if (isSuccess(res)) {
+                        out.granted = true;
+                        out.justGranted = true;
+                        out.source = "grant_work_benefit";
+                        Diag.log(TAG, "[赠送] 领取成功");
+                    } else {
+                        out.error = "code=" + res.optInt("code", -1) + " "
+                                + res.optString("message", "");
+                        Diag.log(TAG, "[赠送] 领取失败 " + out.error);
+                    }
+                } else if (out.granted) {
+                    Diag.log(TAG, "[赠送] 该账号已领取过，无需重复领取");
+                } else {
+                    Diag.log(TAG, "[赠送] 服务端判定不可领取（grantable=false, granted=false）");
+                }
+            }
+
+            // 桌面端 SOLO 侧还会走 activity/info → activity/action 领取其它可领活动。
+            try {
+                JSONArray infos = activityInfo(useToken, deviceId);
+                if (infos != null) {
+                    Diag.log(TAG, "[赠送] activity/info 共 " + infos.length() + " 项");
+                    for (int i = 0; i < infos.length(); i++) {
+                        JSONObject a = infos.optJSONObject(i);
+                        if (a == null) {
+                            continue;
+                        }
+                        JSONObject extra = a.optJSONObject("work_extra");
+                        if (extra == null) {
+                            continue;
+                        }
+                        int type = a.optInt("activity_type", -1);
+                        String aid = a.optString("activity_id", "");
+                        boolean grantable = extra.optBoolean("grantable", false);
+                        boolean granted = extra.optBoolean("granted", false);
+                        boolean eligible = extra.optBoolean("eligible", false);
+                        boolean active = isActivityActive(a, serverNow);
+                        Diag.log(TAG, "[赠送] info 活动[" + i + "] type=" + type + " id=" + aid
+                                + " enabled=" + a.optBoolean("Enabled", a.optBoolean("enabled", false))
+                                + " active=" + active
+                                + " grantable=" + grantable + " granted=" + granted
+                                + " eligible=" + eligible
+                                + " general_credits=" + extra.optDouble("general_credits", 0)
+                                + " work_extra=" + extra);
+                        if (granted || aid.isEmpty() || !active) {
+                            continue;
+                        }
+                        if (type == WORK_BENEFIT_ACTIVITY) {
+                            // 101 走 grant_work_benefit（pay_status 里的 101 可能已过期停用）。
+                            if (!grantable) {
+                                continue;
+                            }
+                            Diag.log(TAG, "[赠送] info 101 可领，调用 grant_work_benefit");
+                            JSONObject res = grantWorkBenefit(useToken, deviceId);
+                            if (isSuccess(res)) {
+                                out.granted = true;
+                                out.justGranted = true;
+                                out.source = "grant_work_benefit";
+                                out.credits = Math.max(out.credits, extra.optDouble("general_credits", 0));
+                                Diag.log(TAG, "[赠送] info 101 领取成功");
+                            } else {
+                                Diag.log(TAG, "[赠送] info 101 领取失败 " + res.optString("message", ""));
+                            }
+                            continue;
+                        }
+                        if (type == WORK_FISSION_ACTIVITY) {
+                            // 103 裂变活动单独走 work_fission/grant。
+                            if (grantable) {
+                                fissionActivityId = aid;
+                            }
+                            continue;
+                        }
+                        if (!grantable && !eligible) {
+                            continue;
+                        }
+                        Diag.log(TAG, "[赠送] 调用 activity/action 领取 " + aid);
+                        JSONObject res = activityAction(useToken, deviceId, aid);
+                        if (isSuccess(res)) {
+                            out.justGranted = true;
+                            out.source = out.source.isEmpty() ? "activity/action" : out.source;
+                            out.credits = Math.max(out.credits, extra.optDouble("general_credits", 0));
+                            out.prizeText = extra.optString("prize_text", out.prizeText);
+                            Diag.log(TAG, "[赠送] activity/action 领取成功 " + aid);
+                        } else {
+                            out.error = "activity/action " + aid + " code=" + res.optInt("code", -1)
+                                    + " " + res.optString("message", "");
+                            Diag.log(TAG, "[赠送] activity/action 领取失败 " + out.error);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Diag.log(TAG, "[赠送] activity/info 失败：" + e.getMessage());
+            }
+
+            // 桌面端 _tryGrantWorkFissionCredits：SOLO + CN + marscode，103 号活动。
+            if (!fissionActivityId.isEmpty()) {
+                Diag.log(TAG, "[赠送] 调用 work_fission/grant 领取 " + fissionActivityId
+                        + "（enable_fission=" + fissionEnabled + "）");
+                try {
+                    JSONObject res = workFissionGrant(useToken, deviceId, fissionActivityId);
+                    if (isSuccess(res)) {
+                        out.justGranted = true;
+                        out.source = out.source.isEmpty() ? "work_fission/grant" : out.source;
+                        Diag.log(TAG, "[赠送] work_fission/grant 领取成功");
+                    } else {
+                        Diag.log(TAG, "[赠送] work_fission/grant 领取失败 code="
+                                + res.optInt("code", -1) + " " + res.optString("message", ""));
+                    }
+                } catch (Exception e) {
+                    Diag.log(TAG, "[赠送] work_fission/grant 失败：" + e.getMessage());
+                }
+            }
+        } catch (Exception e) {
+            out.error = e.getMessage() == null ? e.toString() : e.getMessage();
+            Diag.log(TAG, "[赠送] 异常：" + out.error);
+        }
+        Diag.log(TAG, "[赠送] 结束 grantable=" + out.grantable + " granted=" + out.granted
+                + " justGranted=" + out.justGranted + " credits=" + out.credits
+                + " source=" + out.source
+                + (out.error.isEmpty() ? "" : " error=" + out.error));
+        return out;
+    }
+
     /* --------------------------------------------------------- 授权 URL */
 
     /* ----------------------------------------------- SOLO 授权码 (PKCE) */
 
     private static final String SOLO_CLIENT_ID = "en1oxy7wnw8j9n";
-    private static final String SOLO_PLUGIN_VERSION = "2.3.106768";
-    private static final String SOLO_IDE_VERSION = "3.4.24";
+    private static final String SOLO_PLUGIN_VERSION = "2.3.108162";
+    private static final String SOLO_IDE_VERSION = "3.4.25";
+    /** 桌面端 SOLO(Lite) 的 trae_client 与 req_source。 */
+    private static final String SOLO_TRAE_CLIENT = "Lite";
+    private static final int SOLO_REQ_SOURCE = 2;
+    /** 赠送权益活动类型（桌面端 activity 101 = 登录赠送额度）。 */
+    private static final int WORK_BENEFIT_ACTIVITY = 101;
+    /** 桌面端 Ec.WorkFission，SOLO 侧走 work_fission/grant 领取。 */
+    private static final int WORK_FISSION_ACTIVITY = 103;
 
     public static String randomVerifier() {
         byte[] raw = new byte[48];

@@ -97,6 +97,41 @@ android.defaults.buildfeatures.buildconfig=false
 
    ExchangeToken 的 `DeviceInfo.DevicePublicKey` 必须为非空 EC P-256 SPKI PEM，请求头只需 `Content-Type: application/json` 与 `x-cloudide-token: ""`（对齐桌面端 `getHeaders("")`）；否则服务端返回 `Device proof required.`。会话已可用但 Token 换取失败时，弹出可复制的错误弹窗，由用户选择「重试」或「直接添加账号」。
 
+   SOLO 登录绑定的 `deviceId` 会随结果回传并写入账号，赠送权益/签到都要沿用同一个设备号。
+
+### 4.1.2 Babel 缓存有效期
+
+`PageCompat` 的 Babel 转译缓存默认 48 小时过期（`PageCompat.DEFAULT_TTL_HOURS`），设置页可调（6/12/24/48/72 小时、7 天），写入 `web_prefs` 的 `babel_cache_hours`。有效期同时用于清理策略：过期后再保留 6 小时缓冲才删除文件。
+
+### 4.1.1 登录赠送积分（桌面端 SOLO 自动发放）
+
+桌面端 SOLO 登录后会走「权益刷新 → 判断可领 → 领取」三步，缺一步就领不到额度（与桌面端 `entitlementManagementService` 一致）：
+
+1. `POST https://api.trae.cn/trae/api/v2/pay/ide_user_pay_status`，body `{"trae_client":"Lite","device_id":"<设备号>"}`。**该请求桌面端只带 `Content-Type` + `Authorization`（`Cloud-IDE-JWT <jwt>`），不带 `x-device-*` 头**（`desktopPayHeaders`）。
+2. 响应 `commercial_activities[]` 中 `activity_type=101` 的 `work_extra`：`grantable=true` 且 `granted!=true` 才需要领取；`general_credits` 即赠送额度（500），`prize_text` 是展示文案。
+3. `POST https://api.trae.cn/trae/api/v2/pay/grant_work_benefit`，body `{"trae_client":"Lite","device_id":"<设备号>"}`，返回 `code=0` 即领取成功。此请求**要带** `x-device-id / x-device-type / x-os-version / x-app-version`（`liteHeaders`）。
+
+除 101 之外，桌面端 SOLO 侧还有三条活动链路，App 需一并覆盖（`ensureWorkBenefit` 内串联）：
+
+- `POST /trae/api/v2/ug/activity/info`，body `{"version_code":"3.4.25","req_source":2}`，取 `data.commercial_activities[]`（桌面端 `_requestCommercialActivity("activity_info")`）。
+- `POST /trae/api/v2/ug/activity/action`，body `{"activity_id":"<id>","req_source":2}`，领取 `work_extra.grantable=true && granted!=true` 的活动（桌面端 `handleCommercialActivity`）。
+- `POST /trae/api/v2/ug/work_fission/grant`，body `{"activity_id":"<id>"}`，仅 103 号活动（桌面端 `_tryGrantWorkFissionCredits`）。
+- `POST /trae/api/v2/pay/switch_cn_billing_version`，body `{"trae_client":"Lite","device_id":"<id>","req_source":2,"client_version":"3.4.25"}`，仅在 pay_status 返回 `is_credits_billing!=true`（旧计费版本）时调用。
+
+**Token 口径（关键）**：桌面端 SOLO 的业务请求用的是 SOLO OAuth 换取的 `Cloud-IDE-JWT`（scope=marscode），不是网页会话 `GetUserToken` 的 Token。App 因此在 `Account` 里持久化 `soloToken`（SOLO 登录时由 `AuthLoginActivity` 回传），`ensureWorkBenefit(token, deviceId, soloToken)` 优先用 `soloToken`；SOLO Token 失效（401）时回落到会话 Token。账号若不是通过「SOLO 登录」添加（没有 `soloToken`），服务端可能不下发 SOLO 赠送活动，诊断日志会明确提示。
+
+**activity/info 的活动分流**（`ensureWorkBenefit` 内按 `activity_type` 走不同领取口）：
+
+| type | 活动 | 领取口 |
+| --- | --- | --- |
+| 101 | `work_lite_*` 登录赠送额度 | `grant_work_benefit` |
+| 103 | `work_fission_*` 裂变 | `work_fission/grant` |
+| 其它 | `new_user_credits` / `send_message_reward` 等 | `ug/activity/action` |
+
+活动是否有效用 `Enabled` + `start_time_ms`/`end_time_ms` 判断，时间基准取 `pay_status` 的 `server_time_ms`（避免本机时钟偏差）；`granted=true` 或已过期的活动一律跳过。`work_fission/grant` 需要 `pay_status.enable_fission=true` 才有意义。
+
+App 侧：`ApiClient.ensureWorkBenefit(token, deviceId, soloToken)` 封装了上面全部链路，添加账号与批量刷新时都会调用，领取成功会提示（`WorkBenefit.source` 记录实际发放成功的链路）。积分余额改为桌面端同款 `POST /trae/api/v2/pay/ide_user_ent_usage`（body `{"require_usage":true,"req_source":2}`），解析 `total_balance` / `user_entitlement_pack_list`；签到 `POST /trae/api/v2/ug/checkin_credits/claim` 补上 `{"req_source":2}` 与设备头。
+
 ### 4.2 打开账号
 
 `MainActivity.onUse` → `WebActivity`（EXTRA_SESSION / EXTRA_NAME）→

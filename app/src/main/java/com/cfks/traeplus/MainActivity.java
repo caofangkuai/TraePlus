@@ -95,7 +95,11 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                 result -> {
                     if (result.getResultCode() == RESULT_OK && result.getData() != null) {
                         String session = result.getData().getStringExtra(AuthLoginActivity.EXTRA_SESSION);
+                        // SOLO 登录拿到的 Cloud-IDE-JWT：桌面端 SOLO 的赠送/签到请求用的就是它，必须保留。
+                        String soloToken = result.getData().getStringExtra(AuthLoginActivity.EXTRA_TOKEN);
                         if (session != null && !session.isEmpty()) {
+                            String loginDeviceId = result.getData()
+                                    .getStringExtra(AuthLoginActivity.EXTRA_DEVICE_ID);
                             if (addSessionInput != null) {
                                 addSessionInput.setText(session);
                             }
@@ -106,11 +110,10 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                             if (addDialog != null && addDialog.isShowing()) {
                                 addDialog.dismiss();
                             }
-                            addAccount(session);
+                            addAccount(session, loginDeviceId, soloToken);
                         } else {
-                            String token = result.getData().getStringExtra(AuthLoginActivity.EXTRA_TOKEN);
-                            if (token != null && !token.isEmpty()) {
-                                showSoloToken(token);
+                            if (soloToken != null && !soloToken.isEmpty()) {
+                                showSoloToken(soloToken);
                             } else {
                                 Utils.toast(this, "未获取到 X-Cloudide-Session");
                             }
@@ -334,7 +337,34 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
         swDebug.setChecked(prefs.getBoolean("debug_mode", false));
         swErrorBar.setChecked(prefs.getBoolean("error_bar", false));
 
+        View rowBabelCache = view.findViewById(R.id.rowBabelCache);
+        final TextView tvBabelCache = view.findViewById(R.id.tvBabelCache);
+        tvBabelCache.setText(PageCompat.formatTtl(PageCompat.cacheTtlHours(this)));
+
         final AlertDialog dialog = new AlertDialog.Builder(this).setView(view).create();
+
+        rowBabelCache.setOnClickListener(v -> {
+            final int[] hours = {6, 12, 24, 48, 72, 168};
+            String[] labels = {"6 小时", "12 小时", "24 小时", "48 小时", "72 小时", "7 天"};
+            int current = PageCompat.cacheTtlHours(this);
+            int checked = 3;
+            for (int i = 0; i < hours.length; i++) {
+                if (hours[i] == current) {
+                    checked = i;
+                    break;
+                }
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Babel 缓存有效期")
+                    .setSingleChoiceItems(labels, checked, (d, which) -> {
+                        prefs.edit().putInt(PageCompat.KEY_CACHE_TTL_HOURS, hours[which]).apply();
+                        tvBabelCache.setText(PageCompat.formatTtl(hours[which]));
+                        Utils.toast(this, "缓存有效期已设为 " + PageCompat.formatTtl(hours[which]));
+                        d.dismiss();
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        });
 
         rowDebug.setOnClickListener(v -> swDebug.setChecked(!swDebug.isChecked()));
         rowErrorBar.setOnClickListener(v -> swErrorBar.setChecked(!swErrorBar.isChecked()));
@@ -411,6 +441,14 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
     }
 
     private void addAccount(String raw) {
+        addAccount(raw, null, null);
+    }
+
+    private void addAccount(String raw, String loginDeviceId) {
+        addAccount(raw, loginDeviceId, null);
+    }
+
+    private void addAccount(String raw, String loginDeviceId, String soloToken) {
         final String session = Utils.extractSession(raw);
         if (session == null) {
             Utils.toast(this, "无法识别 X-Cloudide-Session");
@@ -432,10 +470,18 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                     account.id = UUID.randomUUID().toString();
                     account.createdAt = Utils.nowIso();
                 }
+                // SOLO 登录时绑定过的设备号要沿用，否则赠送权益/签到会被判成另一台设备。
+                if (loginDeviceId != null && loginDeviceId.matches("\\d{16}")
+                        && (account.deviceId == null || !account.deviceId.matches("\\d{16}"))) {
+                    account.deviceId = loginDeviceId;
+                }
                 if (account.deviceId == null || !account.deviceId.matches("\\d{16}")) {
                     account.deviceId = store.newDeviceId();
                 }
                 account.session = session;
+                if (soloToken != null && !soloToken.isEmpty()) {
+                    account.soloToken = soloToken;
+                }
                 if (uid > 0) {
                     account.accountUid = uid;
                 }
@@ -474,6 +520,29 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                     }
                 }
 
+                String grantDetail = "";
+                try {
+                    // 桌面端 SOLO 登录后会自动领取赠送额度，这里补齐同样的流程。
+                    ApiClient.WorkBenefit wb = ApiClient.ensureWorkBenefit(token, account.deviceId,
+                            account.soloToken);
+                    Diag.log("TraePlus", "[添加] " + account.displayName()
+                            + " grantable=" + wb.grantable
+                            + " granted=" + wb.granted
+                            + " justGranted=" + wb.justGranted
+                            + " credits=" + wb.credits
+                            + " source=" + wb.source
+                            + (wb.error.isEmpty() ? "" : " error=" + wb.error));
+                    if (wb.justGranted) {
+                        grantDetail = wb.credits > 0
+                                ? "，已领取登录赠送积分 " + Utils.fmt(wb.credits)
+                                : "，已领取登录赠送积分";
+                    } else if (!wb.error.isEmpty()) {
+                        grantDetail = "，赠送积分未领取：" + wb.error;
+                    }
+                } catch (Exception ignored) {
+                }
+                final String grantMsg = grantDetail;
+
                 try {
                     ApiClient.Credits c = ApiClient.getCredits(token, account.deviceId);
                     account.creditsLimit = c.limit;
@@ -493,7 +562,7 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                     setBusy(false, null);
                     reload();
                     Utils.toast(this, (isNew ? "已添加：" : "账号已存在，已更新：")
-                            + account.displayName());
+                            + account.displayName() + grantMsg);
                 });
             } catch (Exception e) {
                 final String msg = e.getMessage() == null ? "未知错误" : e.getMessage();
@@ -523,6 +592,8 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
         App.get().serial().execute(() -> {
             int ok = 0;
             int fail = 0;
+            int granted = 0;
+            final List<String> grantErrors = new ArrayList<>();
             for (int i = 0; i < total; i++) {
                 final Account a = list.get(i);
                 final int idx = i + 1;
@@ -545,7 +616,31 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
                     if (!avatar.isEmpty()) {
                         a.avatarUrl = avatar;
                     }
+                    ApiClient.WorkBenefit wb = ApiClient.ensureWorkBenefit(token, a.deviceId,
+                            a.soloToken);
+                    Diag.log("TraePlus", "[刷新] " + a.displayName()
+                            + " uid=" + a.accountUid
+                            + " device=" + a.deviceId
+                            + " grantable=" + wb.grantable
+                            + " granted=" + wb.granted
+                            + " eligible=" + wb.eligible
+                            + " justGranted=" + wb.justGranted
+                            + " credits=" + wb.credits
+                            + " source=" + wb.source
+                            + (wb.error.isEmpty() ? "" : " error=" + wb.error));
+                    if (wb.justGranted) {
+                        granted++;
+                    } else if (!wb.error.isEmpty()) {
+                        grantErrors.add(a.displayName() + ": " + wb.error);
+                    } else if (wb.granted) {
+                        grantErrors.add(a.displayName() + ": 已领取过");
+                    } else {
+                        grantErrors.add(a.displayName() + ": 服务端判定不可领取");
+                    }
                     ApiClient.Credits c = ApiClient.getCredits(token, a.deviceId);
+                    Diag.log("TraePlus", "[刷新] " + a.displayName()
+                            + " 额度 limit=" + c.limit + " used=" + c.used
+                            + " remaining=" + c.remaining + " packs=" + c.packs);
                     a.creditsLimit = c.limit;
                     a.creditsUsed = c.used;
                     a.creditsRemaining = c.remaining;
@@ -562,10 +657,36 @@ public class MainActivity extends AppCompatActivity implements AccountAdapter.Li
             }
             final int fOk = ok;
             final int fFail = fail;
+            final int fGranted = granted;
+            final List<String> fGrantErrors = new ArrayList<>(grantErrors);
             runOnUiThread(() -> {
                 setBusy(false, null);
                 reload();
-                Utils.toast(this, "刷新完成：成功 " + fOk + "，失败 " + fFail);
+                Utils.toast(this, "刷新完成：成功 " + fOk + "，失败 " + fFail
+                        + (fGranted > 0 ? "，领取赠送积分 " + fGranted + " 个账号" : ""));
+                if (fGrantErrors.isEmpty()) {
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                for (String s : fGrantErrors) {
+                    if (sb.length() > 0) {
+                        sb.append('\n');
+                    }
+                    sb.append(s);
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("赠送积分未领取")
+                        .setMessage(sb.toString())
+                        .setPositiveButton("复制", (d, w) -> {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) {
+                                cm.setPrimaryClip(android.content.ClipData.newPlainText("TraePlus 赠送", sb.toString()));
+                                Utils.toast(this, "已复制");
+                            }
+                        })
+                        .setNegativeButton("查看诊断", (d, w) -> showDiagnostics())
+                        .setNeutralButton("关闭", null)
+                        .show();
             });
         });
     }

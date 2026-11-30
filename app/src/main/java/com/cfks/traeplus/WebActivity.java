@@ -99,8 +99,6 @@ public class WebActivity extends AppCompatActivity {
     private String pendingContentDisposition;
     private String pendingMime;
 
-    private static final java.util.List<String> DIAG_LINES =
-            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
     private int interceptedJs;
     private int failedRequests;
     private String originalUa;
@@ -894,22 +892,12 @@ public class WebActivity extends AppCompatActivity {
     }
 
     private void diagLog(String msg) {
-        String line = new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                .format(new java.util.Date()) + " " + msg;
-        Log.i(TAG, msg);
-        synchronized (DIAG_LINES) {
-            DIAG_LINES.add(line);
-            while (DIAG_LINES.size() > 600) {
-                DIAG_LINES.remove(0);
-            }
-        }
+        Diag.log(TAG, msg);
     }
 
     /** 供主页「设置 → 查看诊断」读取最近的运行日志。 */
     public static java.util.List<String> recentLogs() {
-        synchronized (DIAG_LINES) {
-            return new java.util.ArrayList<>(DIAG_LINES);
-        }
+        return Diag.lines();
     }
 
     private static String decodeJs(String v) {

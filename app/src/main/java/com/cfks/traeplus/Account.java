@@ -8,6 +8,8 @@ public class Account {
     public String name;
     public String session;
     public String refreshToken;
+    /** SOLO 登录换取的 Cloud-IDE-JWT：桌面端 SOLO 的业务请求用的就是它。 */
+    public String soloToken;
     public String deviceId;
     public long accountUid;
     public String screenName;
@@ -99,6 +101,7 @@ public class Account {
             o.put("name", name);
             o.put("session", session);
             o.put("refreshToken", refreshToken);
+            o.put("soloToken", soloToken);
             o.put("deviceId", deviceId);
             o.put("accountUid", accountUid);
             o.put("screenName", screenName);
@@ -133,6 +136,7 @@ public class Account {
         a.name = o.optString("name", null);
         a.session = o.optString("session", null);
         a.refreshToken = o.optString("refreshToken", null);
+        a.soloToken = o.optString("soloToken", null);
         a.deviceId = o.optString("deviceId", null);
         a.accountUid = o.optLong("accountUid", 0);
         a.screenName = o.optString("screenName", null);
