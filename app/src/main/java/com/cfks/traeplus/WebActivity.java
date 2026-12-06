@@ -72,6 +72,8 @@ public class WebActivity extends AppCompatActivity {
 
     private static final String TAG = "TraeToolsWeb";
     private static final String HOME_URL = "https://www.trae.cn/agent/";
+    /** 保存/恢复 WebView 浏览状态，避免 Activity 重建后页面被重置。 */
+    private static final String STATE_WEBVIEW = "traetools_webview_state";
     private static final int REQ_STORAGE = 10;
     private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
@@ -105,6 +107,16 @@ public class WebActivity extends AppCompatActivity {
     private boolean probed;
     private int reqCount;
     private boolean authRecovering;
+    /** 新版内核支持 document-start 注入，主文档不必再用 HttpURLConnection 手工带 cookie 抓取。 */
+    private boolean documentStartSupported;
+    /** 上次因 302 到登录页做恢复的时间，防止死循环。 */
+    private long lastLoginRecoverAt;
+    /** 文件选择完成的时间，用于拦截选文件后页面多余的同页重载。 */
+    private long lastFilePickAt;
+    /** 页面导航计数，用于判断是否发生了重载。 */
+    private int pageStartCount;
+    /** 本次 Activity 是否从保存的 WebView 状态恢复（说明之前被系统回收过）。 */
+    private boolean savedStateRestored;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -122,6 +134,8 @@ public class WebActivity extends AppCompatActivity {
         if (session == null) {
             session = "";
         }
+        // 浏览期间提升进程优先级，避免 Android 8.x 在文件选择/切后台时回收进程导致页面重载。
+        KeepAliveService.start(this);
         String name = getIntent().getStringExtra(EXTRA_NAME);
         accountName = name;
         titleView.setText(name == null || name.isEmpty() ? "Trae Agent" : name);
@@ -154,6 +168,7 @@ public class WebActivity extends AppCompatActivity {
                     ValueCallback<Uri[]> cb = pendingFileChooser;
                     pendingFileChooser = null;
                     if (cb == null) {
+                        diagLog("文件选择结果到达但无等待回调（Activity 可能已重建）");
                         return;
                     }
                     Uri[] uris = null;
@@ -169,6 +184,9 @@ public class WebActivity extends AppCompatActivity {
                             uris = new Uri[]{data.getData()};
                         }
                     }
+                    lastFilePickAt = System.currentTimeMillis();
+                    diagLog("文件选择完成 code=" + result.getResultCode()
+                            + " uris=" + (uris == null ? 0 : uris.length));
                     cb.onReceiveValue(uris);
                 });
 
@@ -187,7 +205,20 @@ public class WebActivity extends AppCompatActivity {
         }
 
         setupWebView();
-        injectCookiesAndLoad();
+        // Android 8.x 内存紧张，启动文件选择器或切后台时 Activity 常被系统回收；
+        // 若已有保存状态就恢复原页面，避免 onCreate 里重新 loadUrl 造成“刷新”。
+        Bundle webState = savedInstanceState == null
+                ? null : savedInstanceState.getBundle(STATE_WEBVIEW);
+        if (webState != null && !webState.isEmpty()) {
+            savedStateRestored = true;
+            diagLog("onCreate 检测到保存状态：Activity 曾被系统回收，准备恢复");
+            injectSessionCookie();
+            // setCookie 是异步落盘的，必须等 CookieManager 能读到会话再恢复，
+            // 否则主文档首包不带 cookie，会被服务端 302 到登录页。
+            waitCookieThenRestore(webState, 0);
+        } else {
+            injectCookiesAndLoad();
+        }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -223,6 +254,16 @@ public class WebActivity extends AppCompatActivity {
         s.setAllowContentAccess(true);
         s.setTextZoom(100);
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                // 默认策略是 BOUND + waivedWhenNotVisible=true，切后台渲染进程可被回收。
+                // 这里改为 IMPORTANT + 不 waive，切回时页面无需重新加载。
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            } catch (Throwable t) {
+                Log.w(TAG, "setRendererPriorityPolicy: " + t.getMessage());
+            }
+        }
+
         originalUa = s.getUserAgentString();
 
         checkWebViewVersion(s.getUserAgentString());
@@ -233,6 +274,7 @@ public class WebActivity extends AppCompatActivity {
         WebView.setWebContentsDebuggingEnabled(true);
 
         webView.addJavascriptInterface(new WebBridge(this), "TraeToolsBridge");
+        documentStartSupported = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
         installDocumentStartPolyfill();
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -248,6 +290,9 @@ public class WebActivity extends AppCompatActivity {
                     pendingFileChooser.onReceiveValue(null);
                 }
                 pendingFileChooser = filePathCallback;
+                String[] acceptTypes = params == null ? null : params.getAcceptTypes();
+                diagLog("选择文件 onShowFileChooser mode=" + (params == null ? -1 : params.getMode())
+                        + " accept=" + (acceptTypes == null ? "null" : String.join(",", acceptTypes)));
 
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -312,6 +357,27 @@ public class WebActivity extends AppCompatActivity {
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 failedRequests = 0;
+                pageStartCount++;
+                if (pageStartCount > 1 && lastFilePickAt > 0
+                        && System.currentTimeMillis() - lastFilePickAt < 3000) {
+                    diagLog("检测到文件选择后的整页重载（未经过 URL 拦截）");
+                }
+                diagLog("onPageStarted #" + pageStartCount + " url=" + trimUrl(url)
+                        + " 重建=" + (savedStateRestored) + " 首个=" + (pageStartCount == 1));
+                // 会话 cookie 未就绪时服务端会 302 到 /api/login：
+                // 补种会话后跳回原页面，而不是把用户丢在登录页。
+                if (url != null && url.contains("/api/login")) {
+                    String redirect = extractRedirectUrl(url);
+                    long now = System.currentTimeMillis();
+                    if (redirect != null && now - lastLoginRecoverAt > 8000) {
+                        lastLoginRecoverAt = now;
+                        diagLog("被重定向到登录页，补种会话后返回 " + redirect);
+                        injectSessionCookie();
+                        view.loadUrl(redirect);
+                        return;
+                    }
+                    diagLog("停留在登录页（重定向恢复已用尽或缺少 redirect_url）");
+                }
                 // 网页端可能清掉会话 cookie，进入 trae.cn 页面时先确保它还在
                 if (url != null && url.startsWith("https://www.trae.cn/")) {
                     ensureSessionCookie();
@@ -395,7 +461,8 @@ public class WebActivity extends AppCompatActivity {
                         return new WebResourceResponse("application/json", "utf-8",
                                 200, "OK", lh, new ByteArrayInputStream(lb));
                     }
-                    if (request.isForMainFrame()
+                    if (!documentStartSupported
+                            && request.isForMainFrame()
                             && "GET".equalsIgnoreCase(request.getMethod())
                             && reqUrl.startsWith("https://www.trae.cn/agent")) {
                         byte[] page = injectedMainHtml(reqUrl);
@@ -455,13 +522,21 @@ public class WebActivity extends AppCompatActivity {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return handleUrl(request.getUrl() == null ? "" : request.getUrl().toString());
+                String u = request.getUrl() == null ? "" : request.getUrl().toString();
+                if (blockSyncNavigation(view, u)) {
+                    return true;
+                }
+                return handleUrl(u);
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleUrl(url == null ? "" : url);
+                String u = url == null ? "" : url;
+                if (blockSyncNavigation(view, u)) {
+                    return true;
+                }
+                return handleUrl(u);
             }
         });
 
@@ -476,6 +551,35 @@ public class WebActivity extends AppCompatActivity {
                 promptSaveHttp(url, userAgent, contentDisposition, mimetype);
             }
         });
+    }
+
+    /**
+     * 文件选择完成后 3 秒内，页面常会自己整页跳到当前页（等同刷新）。
+     * 目标 host+path 与当前页一致时拦掉，避免丢失页面状态；跳转到其它页面不受影响。
+     */
+    private boolean blockSyncNavigation(WebView view, String url) {
+        if (lastFilePickAt <= 0 || System.currentTimeMillis() - lastFilePickAt > 3000) {
+            return false;
+        }
+        String cur = view == null ? null : view.getUrl();
+        if (cur == null || cur.isEmpty()) {
+            return false;
+        }
+        try {
+            Uri a = Uri.parse(cur);
+            Uri b = Uri.parse(url);
+            String ah = a.getHost();
+            String bh = b.getHost();
+            String ap = a.getPath();
+            String bp = b.getPath();
+            if (ah != null && ah.equals(bh) && ap != null && ap.equals(bp)) {
+                lastFilePickAt = 0;
+                diagLog("拦截文件选择后的同页导航: " + trimUrl(url));
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private boolean handleUrl(String url) {
@@ -617,6 +721,40 @@ public class WebActivity extends AppCompatActivity {
         }
     }
 
+    /** 恢复 WebView 前等待会话 cookie 可读，避免主文档首包丢 cookie 被 302 到登录页。 */
+    private void waitCookieThenRestore(final Bundle state, int attempt) {
+        if (isFinishing() || webView == null) {
+            return;
+        }
+        String check = null;
+        try {
+            check = CookieManager.getInstance().getCookie("https://www.trae.cn/agent/");
+        } catch (Exception ignored) {
+        }
+        boolean ready = check != null && check.contains("X-Cloudide-Session=" + session);
+        if (!ready && attempt < 15) {
+            webView.postDelayed(() -> waitCookieThenRestore(state, attempt + 1), 100);
+            return;
+        }
+        diagLog("恢复 WebView 状态 cookieReady=" + ready + " attempt=" + attempt);
+        if (webView.restoreState(state) == null) {
+            diagLog("WebView 状态恢复失败，回落到重新加载首页");
+            injectCookiesAndLoad();
+        }
+    }
+
+    /** 从 /api/login?redirect_url=... 中取出原始页面地址。 */
+    private static String extractRedirectUrl(String url) {
+        try {
+            String r = Uri.parse(url).getQueryParameter("redirect_url");
+            if (r != null && r.startsWith("https://www.trae.cn/")) {
+                return r;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     private void waitCookieThenLoad(int attempt) {
         if (isFinishing() || webView == null) {
             return;
@@ -682,11 +820,27 @@ public class WebActivity extends AppCompatActivity {
     @Nullable
     private byte[] injectedMainHtml(String url) {
         try {
+            // 旧内核只能用 HTTP 手工抓主文档；cookie 未就绪时不接管，避免把登录页注入 WebView。
+            String cookies = null;
+            try {
+                cookies = CookieManager.getInstance().getCookie(url);
+            } catch (Exception ignored) {
+            }
+            if (session != null && !session.isEmpty()
+                    && (cookies == null || !cookies.contains("X-Cloudide-Session=" + session))) {
+                diagLog("跳过主文档注入：会话 cookie 未就绪");
+                return null;
+            }
             byte[] raw = PageCompat.fetchRaw(this, url);
             if (raw == null || raw.length == 0) {
                 return null;
             }
             String html = new String(raw, StandardCharsets.UTF_8);
+            // 服务端判定未登录时会返回登录页；注入它等于把用户丢到登录页，交给 WebView 原生请求。
+            if (html.contains("/api/login") && html.contains("login_platform")) {
+                diagLog("跳过主文档注入：响应为登录页");
+                return null;
+            }
             String js = (polyfill == null ? "" : polyfill) + "\n" + (hook == null ? "" : hook);
             js = js.replace("</script", "<\\/script");
             String tag = "<script>" + js + "</script>";
@@ -888,7 +1042,16 @@ public class WebActivity extends AppCompatActivity {
         if (msg.length() > 600) {
             msg = msg.substring(0, 600) + "…";
         }
-        diagLog("page: " + msg);
+        // 页面的 console/net 日志量极大（几秒上百条），全写入会把诊断环形缓冲刷满，
+        // 关键事件（导航、文件选择、状态恢复）反而被挤掉。这里只保留错误与非 200 响应。
+        boolean important = msg.contains("[error]") || msg.contains("ERROR")
+                || msg.contains("401") || msg.contains("403")
+                || msg.contains("710012001") || msg.contains("FAIL");
+        if (important) {
+            diagLog("page: " + msg);
+        } else {
+            Log.d(TAG, "page: " + msg);
+        }
     }
 
     private void diagLog(String msg) {
@@ -900,8 +1063,14 @@ public class WebActivity extends AppCompatActivity {
         return Diag.lines();
     }
 
-    private static String decodeJs(String v) {
-        if (v == null) {
+    private static String trimUrl(String url) {
+        if (url == null) {
+            return "null";
+        }
+        return url.length() > 120 ? url.substring(0, 120) + "…" : url;
+    }
+
+    private static String decodeJs(String v) {        if (v == null) {
             return "";
         }
         try {
@@ -1305,6 +1474,39 @@ public class WebActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        // 页面可能正被系统回收，把当前 URL/历史/表单状态存下来，重建后恢复。
+        if (webView != null) {
+            try {
+                Bundle state = new Bundle();
+                webView.saveState(state);
+                if (!state.isEmpty()) {
+                    outState.putBundle(STATE_WEBVIEW, state);
+                    diagLog("onSaveInstanceState 已保存 WebView 状态");
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (webView != null) {
+            webView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (webView != null) {
             try {
@@ -1314,6 +1516,9 @@ public class WebActivity extends AppCompatActivity {
             } catch (Exception ignored) {
             }
             webView = null;
+        }
+        if (isFinishing()) {
+            KeepAliveService.stop(this);
         }
         super.onDestroy();
     }
